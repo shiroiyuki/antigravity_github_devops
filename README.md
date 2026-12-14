@@ -39,13 +39,14 @@ antigravity_github_devops/
 
 ## 功能特性 (Key Features)
 
-### 1. 零 CLI 依賴建倉 (`github-repo-init`)
+### 1. 零 CLI 依賴建倉與 `.gitignore` 基線同步 (`github-repo-init`)
 - 直接解析本機 `~/.config/gh/hosts.yml` 或環境變數 `GITHUB_TOKEN`，直連 GitHub REST API 建立倉庫。
-- 自動初始化本地倉庫（`git init -b main`）並綁定 `origin`，支援現有倉庫安全覆蓋與防呆對齊。
+- 自動初始化本地倉庫（`git init -b main`）、建立完整預設 `.gitignore`（涵蓋機密憑證、Python 快取 `__pycache__/`, `*.py[cod]`, `*$py.class`, `.pytest_cache/`、`*.log`、`.agents/logs/`、`CLAUDE.local.md`）並綁定 `origin`。
+- 支援離線執行 `--sync-gitignore`，安全替既有倉庫補齊缺少的預設保護規則而不覆蓋自訂內容。
 
 ### 2. 雙軌測試與開源 Release 流水線 (`github-workflow-gen`)
-- 嚴格落實「單元測試（Unit Tests）前置，再執行業務規範（Validate Standards）」的防禦哲學。
-- 自動打包發布資產，動態生成相容 `sha256sum -c` 的 `.tar.gz.sha256` 數位指紋檔案。
+- 嚴格落實「單元測試（Unit Tests）前置，再執行業務規範（Validate Standards）」的防禦哲學，並內建 `Verify No Tracked Caches or Logs`（`git ls-files`）快取／日誌防線。
+- 自動打包發布資產（排除 `__pycache__`、`*.pyc`、`.pytest_cache`、`.agents/logs`），動態生成相容 `sha256sum -c` 的 `.tar.gz.sha256` 數位指紋檔案。
 - 動態提取雙標籤間 Commit 清單，徹底解決無 PR 時 Release 說明空洞的 GitHub 官方缺陷。
 
 ### 3. 標準 README 門面與跨工具文件守護 (`github-readme-gen` / `github-docs-guard`)
@@ -54,11 +55,12 @@ antigravity_github_devops/
 
 ### 4. 發布全流程管理 (`github-release-manager`)
 - 提供 `notes`、`hash`、`tag` 三合一發布輔助 CLI。
-- 嚴格預檢 Working Tree 狀態，防範 Dirty 狀態誤發 Tag。
+- 建立 Tag 前嚴格預檢 Working Tree 狀態與 `git ls-files`（確認無殘留追蹤之快取或日誌檔），防範 Dirty 或污染狀態誤發 Tag。
 
 ### 5. 底層硬性安全與文件守門 (`PreToolUse Hook`)
 - **Force Push 零容忍**：硬性阻斷 `git push --force` / `-f` / `--force-with-lease`，守護遠端協作歷史。
-- **機密外洩防護**：提交（`git commit`）前主動掃描暫存區，攔截 `.env`、私鑰與 GitHub Token 洩漏。
+- **機密外洩防護**：提交（`git commit`）與推送（`git push`）前主動掃描暫存區，攔截 `.env`、私鑰、GitHub Token 洩漏及 `.gitignore` 保護弱化。
+- **快取與日誌硬阻斷**：`git commit`（暫存區新增／修改）與 `git push`（待推範圍＋`HEAD` 已追蹤清單）偵測到 `__pycache__/`、`*.py[cod]`、`*$py.class`、`.pytest_cache/`、`*.log`、`.agents/logs/` 立即 `deny`，同時放行 `git rm --cached` 清理提交。
 - **AI 指引與文件同步守門**：攔截提示 `Agents.md` 錯誤大小寫、誤加 Frontmatter、`CLAUDE.local.md` 誤提交，並於結構性推送未更新文件時提醒確認。
 - **Pre-Push 單元測試守門**：在推送（`git push`）前自動執行本地單元測試，測試未全綠前阻斷推送。
 
@@ -71,8 +73,9 @@ antigravity_github_devops/
 ```bash
 PLUGIN_ROOT="$([ -d .agents/plugins/github-devops ] && echo .agents/plugins/github-devops || echo ~/.gemini/config/plugins/github-devops)"
 
-# 調用建倉技能
+# 調用建倉技能或離線補齊 .gitignore 基線
 python3 "$PLUGIN_ROOT/skills/github-repo-init/scripts/repo_ctl.py" --name <repo-name>
+python3 "$PLUGIN_ROOT/skills/github-repo-init/scripts/repo_ctl.py" --sync-gitignore --dir .
 
 # 注入雙軌 CI/CD 流水線
 python3 "$PLUGIN_ROOT/skills/github-workflow-gen/scripts/workflow_gen.py"
