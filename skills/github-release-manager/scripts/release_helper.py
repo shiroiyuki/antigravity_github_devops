@@ -7,12 +7,37 @@ GitHub Release Helper
 3. tag: 安全建立與驗證 Git 版本標籤。
 """
 
-import sys
-import os
 import argparse
-import subprocess
 import hashlib
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
+
+TRACKED_ARTIFACT_RE = re.compile(
+    r"(?:^|/)(?:__pycache__/|\.pytest_cache/|\.agents/logs/|[^/]+\.py[cod]$|[^/]+\$py\.class$|[^/]+\.log$)"
+)
+
+
+def find_tracked_artifacts(cwd: str = None) -> list[str]:
+    """掃描 Git 已追蹤檔案中是否殘留 Python 快取或日誌檔"""
+    target_cwd = cwd or os.getcwd()
+    res = subprocess.run(
+        ["git", "ls-files"],
+        cwd=target_cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if res.returncode != 0:
+        return []
+    artifacts = []
+    for line in res.stdout.splitlines():
+        norm = line.strip().replace("\\", "/")
+        if norm and TRACKED_ARTIFACT_RE.search(norm):
+            artifacts.append(norm)
+    return artifacts
 
 
 def get_git_commits(from_ref: str = None, to_ref: str = "HEAD", cwd: str = None) -> list[dict]:
@@ -97,6 +122,16 @@ def create_git_tag(tag_name: str, message: str = "", push: bool = False, allow_d
         if res.stdout.strip():
             sys.stderr.write("錯誤: 工作區存在未提交的變更，請先提交或 stash，或使用 --allow-dirty。\n")
             return False
+
+    # 1.5 檢查是否殘留已追蹤的快取或日誌檔
+    tracked_artifacts = find_tracked_artifacts(target_cwd)
+    if tracked_artifacts:
+        preview = ", ".join(tracked_artifacts[:10])
+        sys.stderr.write(
+            f"錯誤: 偵測到 Git 已追蹤的快取或日誌檔 ({len(tracked_artifacts)} 個): {preview}\n"
+            "請先執行 `git rm --cached <files>` 並加入 .gitignore 後再建立標籤。\n"
+        )
+        return False
 
     # 2. 檢查 tag 是否已存在
     res = subprocess.run(["git", "tag", "-l", tag_name], cwd=target_cwd, stdout=subprocess.PIPE, text=True)

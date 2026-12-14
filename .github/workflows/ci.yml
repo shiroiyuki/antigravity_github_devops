@@ -36,6 +36,19 @@ jobs:
       - name: Verify Python Syntax
         run: python -m compileall -q .
 
+      - name: Verify No Tracked Caches or Logs
+        run: |
+          python - << 'PY'
+          import re, subprocess, sys
+          res = subprocess.run(["git", "ls-files"], stdout=subprocess.PIPE, text=True, check=True)
+          pat = re.compile(r"(?:^|/)(?:__pycache__/|\.pytest_cache/|\.agents/logs/|[^/]+\.py[cod]$|[^/]+\$py\.class$|[^/]+\.log$)")
+          bad = [ln.strip() for ln in res.stdout.splitlines() if ln.strip() and pat.search(ln.strip().replace("\\", "/"))]
+          if bad:
+              print("::error::Tracked cache/log files detected in git index: " + ", ".join(bad[:20]))
+              sys.exit(1)
+          print("No tracked caches or logs found.")
+          PY
+
       - name: Run Unit Tests
         run: |
           if [ -f run_tests.py ]; then
@@ -100,7 +113,7 @@ jobs:
           ARCHIVE_NAME="${REPO_NAME}-${VERSION}.tar.gz"
           
           # 打包至 /tmp 避免當前目錄檔案正在寫入觸發 "file changed as we read it"
-          tar --exclude='.git' --exclude='.github' -czvf "/tmp/${ARCHIVE_NAME}" .
+          tar --exclude='.git' --exclude='.github' --exclude='__pycache__' --exclude='*.pyc' --exclude='.pytest_cache' --exclude='.agents/logs' -czvf "/tmp/${ARCHIVE_NAME}" .
           mv "/tmp/${ARCHIVE_NAME}" .
           sha256sum "${ARCHIVE_NAME}" > "${ARCHIVE_NAME}.sha256"
 

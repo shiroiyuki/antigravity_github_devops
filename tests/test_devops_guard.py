@@ -215,6 +215,66 @@ class TestDevopsGuard(unittest.TestCase):
             self.assertEqual(decision, "force_ask")
             self.assertIn("README.md", reason)
 
+    def test_artifact_guard_blocks_staged_caches_and_logs(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            subprocess.run(["git", "init"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (tmp_path / "__pycache__").mkdir()
+            (tmp_path / "__pycache__" / "mod.cpython-311.pyc").write_bytes(b"\x00\x01")
+            (tmp_path / "debug.log").write_text("log line\n", encoding="utf-8")
+            (tmp_path / ".pytest_cache").mkdir()
+            (tmp_path / ".pytest_cache" / "README.md").write_text("cache\n", encoding="utf-8")
+            (tmp_path / ".agents" / "logs").mkdir(parents=True)
+            (tmp_path / ".agents" / "logs" / "run.log").write_text("agent log\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "add", "-f", "__pycache__/mod.cpython-311.pyc", "debug.log", ".pytest_cache/README.md", ".agents/logs/run.log"],
+                cwd=tmp_dir,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+            decision, reason = devops_guard.evaluate_artifact_guard("git commit -m 'accidental cache'", tmp_dir)
+            self.assertEqual(decision, "deny")
+            self.assertIn("mod.cpython-311.pyc", reason)
+            self.assertIn("debug.log", reason)
+
+    def test_artifact_guard_allows_untrack_commit_and_blocks_push_with_tracked_cache(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            subprocess.run(["git", "init", "-b", "main"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (tmp_path / "mod.pyc").write_bytes(b"\x00\x01")
+            subprocess.run(["git", "add", "-f", "mod.pyc"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "commit", "-m", "legacy pyc"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            # Push while HEAD still tracks mod.pyc must be denied
+            decision_push, reason_push = devops_guard.evaluate_artifact_guard("git push origin main", tmp_dir)
+            self.assertEqual(decision_push, "deny")
+            self.assertIn("mod.pyc", reason_push)
+
+            # Removing tracked mod.pyc via git rm --cached and committing must be allowed
+            subprocess.run(["git", "rm", "--cached", "mod.pyc"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            decision_rm, _ = devops_guard.evaluate_artifact_guard("git commit -m 'chore: untrack pyc'", tmp_dir)
+            self.assertEqual(decision_rm, "allow")
+
+    def test_gitignore_weakening_for_cache_or_logs_triggers_force_ask(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            subprocess.run(["git", "init"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            gi = tmp_path / ".gitignore"
+            gi.write_text("__pycache__/\n.agents/logs/\n", encoding="utf-8")
+            subprocess.run(["git", "add", ".gitignore"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            gi.write_text("__pycache__/\n", encoding="utf-8")
+            subprocess.run(["git", "add", ".gitignore"], cwd=tmp_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            decision, reason = devops_guard.evaluate_secret_leak("git commit -m 'remove logs ignore'", tmp_dir)
+            self.assertEqual(decision, "force_ask")
+            self.assertIn(".agents/logs/", reason)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -82,13 +82,30 @@ class TestRepoCtl(unittest.TestCase):
         self.assertTrue(git_dir.is_dir())
         gi = self.test_path / ".gitignore"
         self.assertTrue(gi.is_file())
-        self.assertIn(".env", gi.read_text(encoding="utf-8"))
+        gi_text = gi.read_text(encoding="utf-8")
+        for required in (".env", "__pycache__/", "*.py[cod]", "*$py.class", ".pytest_cache/", "*.log", ".agents/logs/", "CLAUDE.local.md"):
+            self.assertIn(required, gi_text)
 
         # 自訂 .gitignore 後再次執行不覆蓋
         gi.write_text("# custom\n", encoding="utf-8")
         repo_ctl.init_local_repo(self.test_path)
         self.assertTrue(git_dir.is_dir())
         self.assertEqual(gi.read_text(encoding="utf-8"), "# custom\n")
+
+    def test_sync_gitignore_appends_missing_and_is_idempotent(self):
+        gi = self.test_path / ".gitignore"
+        gi.write_text("# custom rule\nmy_custom_dir/\n.env\n", encoding="utf-8")
+
+        changed = repo_ctl.ensure_gitignore(self.test_path, sync_missing=True)
+        self.assertTrue(changed)
+        updated = gi.read_text(encoding="utf-8")
+        self.assertIn("my_custom_dir/", updated)
+        for required in ("__pycache__/", "*.py[cod]", "*$py.class", ".pytest_cache/", "*.log", ".agents/logs/", "CLAUDE.local.md"):
+            self.assertIn(required, updated)
+
+        # 第二次同步應為冪等（無變更）
+        changed_again = repo_ctl.ensure_gitignore(self.test_path, sync_missing=True)
+        self.assertFalse(changed_again)
 
     def test_setup_remote_origin(self):
         repo_ctl.init_local_repo(self.test_path)

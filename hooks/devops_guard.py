@@ -51,6 +51,9 @@ HIGH_ENTROPY_ASSIGN_RE = re.compile(
 )
 PRIVATE_LAN_IP_RE = re.compile(r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})\b")
 PLACEHOLDER_WORDS = ("example", "dummy", "placeholder", "your_", "sample", "changeme", "test_")
+FORBIDDEN_ARTIFACT_RE = re.compile(
+    r"(?:^|/)(?:__pycache__/|\.pytest_cache/|\.agents/logs/|[^/]+\.py[cod]$|[^/]+\$py\.class$|[^/]+\.log$)"
+)
 CRITICAL_GITIGNORE_RULES = (
     ".env",
     "*.pem",
@@ -61,6 +64,13 @@ CRITICAL_GITIGNORE_RULES = (
     ".netrc",
     "*.cookie",
     "cookies.txt",
+    "__pycache__/",
+    "*.py[cod]",
+    "*$py.class",
+    ".pytest_cache/",
+    "*.log",
+    ".agents/logs/",
+    "CLAUDE.local.md",
 )
 
 
@@ -524,6 +534,105 @@ def evaluate_docs_and_agents_guard(cmd: str, cwd: str) -> Tuple[str, str]:
     return "allow", ""
 
 
+def _resolve_push_diff_range(repo_root: Path) -> Optional[str]:
+    """解析 push 模式的基準範圍（@{u}..HEAD 或 origin/main..HEAD）"""
+    for candidate in ("@{u}..HEAD", "origin/main..HEAD"):
+        probe = subprocess.run(
+            ["git", "rev-parse", "--verify", candidate.split("..")[0]],
+            cwd=str(repo_root),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        if probe.returncode == 0:
+            return candidate
+    return None
+
+
+def find_forbidden_artifacts(repo_root: Path, is_push: bool) -> List[str]:
+    """檢查暫存區或待推送歷史中是否包含未排除的 Python 快取或日誌檔"""
+    candidates: List[str] = []
+    if not is_push:
+        res = subprocess.run(
+            ["git", "diff", "--cached", "--diff-filter=ACMRT", "--name-only"],
+            cwd=str(repo_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0:
+            candidates.extend(res.stdout.splitlines())
+    else:
+        diff_range = _resolve_push_diff_range(repo_root)
+        diff_cmd = (
+            ["git", "diff", "--diff-filter=ACMRT", "--name-only", diff_range]
+            if diff_range
+            else ["git", "show", "--diff-filter=ACMRT", "--name-only", "--format=", "HEAD"]
+        )
+        res_diff = subprocess.run(
+            diff_cmd,
+            cwd=str(repo_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+        if res_diff.returncode == 0:
+            candidates.extend(res_diff.stdout.splitlines())
+
+        res_tree = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+            cwd=str(repo_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+        if res_tree.returncode == 0:
+            candidates.extend(res_tree.stdout.splitlines())
+
+    matched: List[str] = []
+    seen = set()
+    for raw_path in candidates:
+        norm = raw_path.strip().replace("\\", "/")
+        if not norm or norm in seen:
+            continue
+        if FORBIDDEN_ARTIFACT_RE.search(norm):
+            seen.add(norm)
+            matched.append(norm)
+    return matched
+
+
+def evaluate_artifact_guard(cmd: str, cwd: str) -> Tuple[str, str]:
+    """硬阻斷即將提交或已追蹤於 HEAD 的 Python 快取與日誌檔"""
+    is_commit = bool(re.search(r"\bgit\b.*\bcommit\b", cmd))
+    is_push = bool(re.search(r"\bgit\b.*\bpush\b", cmd) and "--dry-run" not in cmd)
+    if not is_commit and not is_push:
+        return "allow", ""
+
+    repo_root = resolve_target_git_root(cmd, cwd)
+    if repo_root is None:
+        return "allow", ""
+
+    try:
+        artifacts = find_forbidden_artifacts(repo_root, is_push=is_push)
+    except Exception:
+        return "allow", ""
+
+    if not artifacts:
+        return "allow", ""
+
+    preview = ", ".join(f"`{p}`" for p in artifacts[:10])
+    extra = f"（另有 {len(artifacts) - 10} 個）" if len(artifacts) > 10 else ""
+    return (
+        "deny",
+        f"【品質攔截】偵測到未排除的編譯快取或日誌檔（{len(artifacts)} 個）：{preview}{extra}。\n"
+        "請先執行 `git rm --cached <files>` 移除追蹤，並確認 `.gitignore` 包含 "
+        "`__pycache__/`, `*.py[cod]`, `*$py.class`, `.pytest_cache/`, `*.log`, `.agents/logs/`。",
+    )
+
+
 def check_pre_push_tests(cmd: str, cwd: str) -> str:
     """檢查 git push 時目標倉庫本地單元測試是否通過"""
     if not re.search(r"\bgit\b.*\bpush\b", cmd):
@@ -602,6 +711,12 @@ def main():
         sec_decision, sec_reason = evaluate_secret_leak(cmd, cwd)
         if sec_decision == "deny":
             sys.stdout.write(json.dumps({"decision": "deny", "reason": sec_reason}, ensure_ascii=False))
+            return
+
+        # 2.5 快取與日誌檔硬阻斷（deny）
+        art_decision, art_reason = evaluate_artifact_guard(cmd, cwd)
+        if art_decision == "deny":
+            sys.stdout.write(json.dumps({"decision": "deny", "reason": art_reason}, ensure_ascii=False))
             return
 
         # 3. Pre-push 單元測試守門（hard deny）

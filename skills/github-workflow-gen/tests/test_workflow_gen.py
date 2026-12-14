@@ -32,6 +32,9 @@ class TestWorkflowGen(unittest.TestCase):
         content = wf_file.read_text(encoding="utf-8")
         # 驗證關鍵步驟
         self.assertIn("compileall", content)
+        self.assertIn("Verify No Tracked Caches or Logs", content)
+        self.assertIn("ls-files", content)
+        self.assertIn("--exclude='__pycache__'", content)
         self.assertIn("Run Unit Tests", content)
         self.assertIn("Validate Standards", content)
         self.assertIn("Validate Docs & Agent Instructions", content)

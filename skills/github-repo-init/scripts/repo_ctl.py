@@ -176,35 +176,84 @@ def setup_remote_origin(repo_dir: Path, clone_url: str):
         print(f"✔ 已新增 remote 'origin' -> {clone_url}")
 
 
-def ensure_gitignore(repo_dir: Path) -> bool:
-    """若目錄尚無 .gitignore，建立包含機密與環境防護的預設 .gitignore"""
+REQUIRED_GITIGNORE_SECTIONS = (
+    (
+        "# Environments & secrets",
+        (
+            ".env",
+            ".env.*",
+            "*hosts.yml",
+            "*hosts.yaml",
+            ".netrc",
+            "netrc",
+            ".loginInfo/",
+            "*.cookie",
+            "cookies.txt",
+            "*.pem",
+            "*.key",
+            "*.p12",
+            "*.pfx",
+            "id_rsa*",
+        ),
+    ),
+    (
+        "# Python caches & logs",
+        (
+            "__pycache__/",
+            "*.py[cod]",
+            "*$py.class",
+            ".pytest_cache/",
+            "*.log",
+            "venv/",
+            ".venv/",
+        ),
+    ),
+    (
+        "# Subagent logs & local AI overrides",
+        (
+            ".agents/logs/",
+            "CLAUDE.local.md",
+        ),
+    ),
+)
+
+
+def build_default_gitignore() -> str:
+    """組合預設安全 .gitignore 範本內容"""
+    blocks = []
+    for header, entries in REQUIRED_GITIGNORE_SECTIONS:
+        blocks.append("\n".join([header, *entries]))
+    return "\n\n".join(blocks) + "\n"
+
+
+def ensure_gitignore(repo_dir: Path, sync_missing: bool = False) -> bool:
+    """建立安全預設 .gitignore；若 sync_missing=True 則替既有檔案補齊缺少的必含規則"""
     gi_path = repo_dir / ".gitignore"
-    if gi_path.exists():
+    if not gi_path.exists():
+        gi_path.write_text(build_default_gitignore(), encoding="utf-8")
+        return True
+
+    if not sync_missing:
         return False
-    default_content = (
-        "# Environments & secrets\n"
-        ".env\n"
-        ".env.*\n"
-        "*hosts.yml\n"
-        "*hosts.yaml\n"
-        ".netrc\n"
-        "netrc\n"
-        ".loginInfo/\n"
-        "*.cookie\n"
-        "cookies.txt\n"
-        "*.pem\n"
-        "*.key\n"
-        "*.p12\n"
-        "*.pfx\n"
-        "id_rsa*\n\n"
-        "# Python & logs\n"
-        "__pycache__/\n"
-        "*.py[cod]\n"
-        "venv/\n"
-        ".venv/\n"
-        ".agents/logs/\n"
-    )
-    gi_path.write_text(default_content, encoding="utf-8")
+
+    existing_text = gi_path.read_text(encoding="utf-8", errors="ignore")
+    existing_rules = {
+        line.strip()
+        for line in existing_text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    missing = [
+        entry
+        for _, entries in REQUIRED_GITIGNORE_SECTIONS
+        for entry in entries
+        if entry not in existing_rules and f"/{entry}" not in existing_rules
+    ]
+    if not missing:
+        return False
+
+    prefix = "" if (not existing_text or existing_text.endswith("\n")) else "\n"
+    addition = f"{prefix}\n# Added by github-repo-init (--sync-gitignore)\n" + "\n".join(missing) + "\n"
+    gi_path.write_text(existing_text + addition, encoding="utf-8")
     return True
 
 
@@ -230,9 +279,21 @@ def main():
     parser.add_argument("--private", action="store_true", help="設為私有倉庫（預設公開）")
     parser.add_argument("--dir", default=".", help="目標工作區目錄")
     parser.add_argument("--sync-cache", action="store_true", help="同步帳號下所有倉庫的 Public/Private 可見度快取")
+    parser.add_argument("--sync-gitignore", action="store_true", help="替目標目錄建立或補齊預設 .gitignore 必含規則（離線可用）")
     parser.add_argument("--dry-run", action="store_true", help="預檢模式，不實際呼叫 API")
 
     args = parser.parse_args()
+
+    if args.sync_gitignore:
+        target_dir = Path(args.dir).resolve()
+        if args.dry_run:
+            print(f"[Dry-run] 將檢查並補齊預設 .gitignore 必含規則: {target_dir / '.gitignore'}")
+            return
+        if ensure_gitignore(target_dir, sync_missing=True):
+            print(f"✔ 已建立/補齊 .gitignore 必含規則 -> {target_dir / '.gitignore'}")
+        else:
+            print(f"ℹ .gitignore 已包含所有預設必含規則: {target_dir / '.gitignore'}")
+        return
 
     if args.sync_cache:
         token, _ = get_github_token()

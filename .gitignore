@@ -2,8 +2,10 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
 
 # Subagent logs & local AI overrides
+*.log
 .agents/logs/
 CLAUDE.local.md
 

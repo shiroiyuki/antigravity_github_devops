@@ -74,6 +74,25 @@ class TestReleaseHelper(unittest.TestCase):
         notes = release_helper.generate_release_notes(cwd=self.test_dir)
         self.assertIn("feat: initial commit", notes)
 
+    def test_create_git_tag_blocks_tracked_caches_and_logs(self):
+        subprocess.run(["git", "init", "-b", "main"], cwd=self.test_dir, stdout=subprocess.DEVNULL)
+        subprocess.run(["git", "config", "user.name", "Tester"], cwd=self.test_dir)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.test_dir)
+
+        (self.test_path / "README.md").write_text("# Test\n", encoding="utf-8")
+        (self.test_path / "cached.pyc").write_bytes(b"\x00\x01")
+        subprocess.run(["git", "add", "-f", "README.md", "cached.pyc"], cwd=self.test_dir)
+        subprocess.run(["git", "commit", "-m", "init with pyc"], cwd=self.test_dir, stdout=subprocess.DEVNULL)
+
+        self.assertEqual(release_helper.find_tracked_artifacts(self.test_dir), ["cached.pyc"])
+        self.assertFalse(release_helper.create_git_tag("v1.0.1", cwd=self.test_dir))
+
+        # 移除追蹤與殘留檔後應可正常建立 tag
+        subprocess.run(["git", "rm", "--cached", "cached.pyc"], cwd=self.test_dir, stdout=subprocess.DEVNULL)
+        (self.test_path / "cached.pyc").unlink()
+        subprocess.run(["git", "commit", "-m", "chore: untrack pyc"], cwd=self.test_dir, stdout=subprocess.DEVNULL)
+        self.assertTrue(release_helper.create_git_tag("v1.0.1", cwd=self.test_dir))
+
 
 if __name__ == "__main__":
     unittest.main()
